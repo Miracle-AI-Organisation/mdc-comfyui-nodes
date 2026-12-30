@@ -69,3 +69,33 @@ Pure geometry (no OpenCV or torch needed):
 ```bash
 python3 tests/test_geometry.py
 ```
+
+## `Load Image From HTTP URL (MDC)`
+
+Downloads `image_url` and returns it as an `IMAGE`. The class name is
+`LoadImageFromHttpURL`, the same as in
+[jerrywap/ComfyUI_LoadImageFromHttpURL](https://github.com/jerrywap/ComfyUI_LoadImageFromHttpURL),
+so existing graphs work unchanged.
+
+| | jerrywap | this node |
+|---|---|---|
+| Connection goes silent | hangs until ComfyUI is restarted | gives up after 10 s |
+| Slow download | no limit | 30 s per attempt |
+| Retries | none | 3 attempts (not on a 4xx, except 408 and 429) |
+| Download fails | returns a black 512x512 image | the prompt fails with an error |
+
+ComfyUI checks for cancellation only between nodes, so `/interrupt` cannot stop
+a download that hangs inside one.
+
+**Remove the old pack when you install this one.** Both register the same class
+name, and which one wins depends on the load order:
+
+```bash
+rm -rf /workspace/ComfyUI/custom_nodes/ComfyUI_LoadImageFromHttpURL
+```
+
+Tests (need `requests` and Pillow, no torch):
+
+```bash
+python3 tests/test_load_image_from_http_url.py
+```
