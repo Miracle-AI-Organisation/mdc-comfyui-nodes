@@ -32,12 +32,26 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def drip(self, data):
+        """One byte at a time, each well inside the read timeout."""
+        try:
+            for byte in data:
+                self.wfile.write(bytes([byte]))
+                time.sleep(0.1)
+        except OSError:
+            pass
+
     def do_GET(self):
         self.hits[self.path] = attempt = self.hits.get(self.path, 0) + 1
         if self.path in ("/404", "/503"):
             self.send_error(int(self.path[1:]))
             return
+        if self.path == "/slow-headers":
+            self.drip(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+            return
         self.send_response(200)
+        if self.path == "/repeated-length":
+            self.send_header("Content-Length", str(len(PNG)))
         self.send_header("Content-Length", str(len(PNG)))
         self.end_headers()
         try:
@@ -48,10 +62,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             elif self.path == "/truncated":
                 self.wfile.write(PNG[:5000])
             elif self.path == "/trickle":
-                for start in range(0, 20000, 500):
-                    self.wfile.write(PNG[start:start + 500])
-                    self.wfile.flush()
-                    time.sleep(0.1)
+                self.drip(PNG[:50])
             else:
                 self.wfile.write(PNG)
         except OSError:
@@ -108,6 +119,12 @@ class TestFetchImage(unittest.TestCase):
 
     def test_gives_up_when_the_download_only_trickles(self):
         self.assertIn("exceeded", self.assert_fails("/trickle", attempts=3))
+
+    def test_gives_up_when_the_headers_only_trickle(self):
+        self.assertIn("exceeded", self.assert_fails("/slow-headers", attempts=3))
+
+    def test_accepts_a_repeated_content_length(self):
+        self.assertEqual(self.fetch("/repeated-length").size, (200, 300))
 
     def test_rejects_a_truncated_download(self):
         self.assert_fails("/truncated", attempts=3)

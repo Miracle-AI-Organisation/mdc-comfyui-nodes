@@ -10,6 +10,7 @@ image when a download fails. This one retries, then raises.
 from __future__ import annotations
 
 import io
+import threading
 import time
 
 import requests
@@ -17,7 +18,7 @@ from PIL import Image
 
 CONNECT_TIMEOUT_S = 5
 READ_TIMEOUT_S = 10  # longest silence between two chunks
-ATTEMPT_DEADLINE_S = 30  # whole download, for a connection that only trickles
+ATTEMPT_DEADLINE_S = 30  # whole attempt, for a connection that only trickles
 ATTEMPTS = 3
 RETRY_PAUSE_S = 1
 RETRYABLE_4XX = (408, 429)
@@ -27,26 +28,39 @@ class _PermanentError(Exception):
     pass
 
 
-def _download(url: str) -> bytes:
-    started = time.monotonic()
-    with requests.get(url, stream=True, timeout=(CONNECT_TIMEOUT_S, READ_TIMEOUT_S)) as response:
+def _get(url: str) -> bytes:
+    # A body shorter than Content-Length fails here (urllib3 2) or in Pillow.
+    with requests.get(url, timeout=(CONNECT_TIMEOUT_S, READ_TIMEOUT_S)) as response:
         status = response.status_code
         if 400 <= status < 500 and status not in RETRYABLE_4XX:
             raise _PermanentError(f"HTTP {status} fetching image")
         if status != 200:
             raise IOError(f"HTTP {status} fetching image")
+        return response.content
 
-        body = bytearray()
-        # Small chunks: the deadline is only checked once a chunk is full.
-        for chunk in response.iter_content(1024):
-            body += chunk
-            if time.monotonic() - started > ATTEMPT_DEADLINE_S:
-                raise IOError(f"download exceeded {ATTEMPT_DEADLINE_S}s")
 
-        expected = response.headers.get("Content-Length")
-        if expected and not response.headers.get("Content-Encoding") and len(body) != int(expected):
-            raise IOError(f"truncated download: {len(body)} of {expected} bytes")
-        return bytes(body)
+def _download(url: str) -> bytes:
+    """Run _get with a hard deadline over DNS, headers and body.
+
+    requests can only limit the silence between two reads, so the request runs in
+    a daemon thread that is abandoned once its time is up.
+    """
+    result = {}
+
+    def run():
+        try:
+            result["body"] = _get(url)
+        except Exception as e:
+            result["error"] = e
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(ATTEMPT_DEADLINE_S)
+    if "error" in result:
+        raise result["error"]
+    if "body" not in result:
+        raise IOError(f"download exceeded {ATTEMPT_DEADLINE_S}s")
+    return result["body"]
 
 
 def fetch_image(url: str) -> Image.Image:
